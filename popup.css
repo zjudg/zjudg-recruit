@@ -209,6 +209,10 @@ body {
   margin-top: 14px;
 }
 
+.compact-grid--actions.compact-grid--single {
+  grid-template-columns: 1fr;
+}
+
 .action-card {
   display: grid;
   gap: 10px;

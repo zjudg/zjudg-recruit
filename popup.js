@@ -6,6 +6,9 @@ const syncBtn = document.getElementById("sync-btn");
 const saveResumeBtn = document.getElementById("save-resume-btn");
 const resumeFileInput = document.getElementById("resume-file");
 const selectAll = document.getElementById("select-all");
+const actionsGrid = document.getElementById("actions-grid");
+const greetActionCard = document.getElementById("greet-action-card");
+const applyActionCard = document.getElementById("apply-action-card");
 const greetSelectedBtn = document.getElementById("greet-selected-btn");
 const applySelectedBtn = document.getElementById("apply-selected-btn");
 const jobList = document.getElementById("job-list");
@@ -34,6 +37,7 @@ let selectedJobKeys = new Set();
 let jobActionStatus = {};
 let resumePickerOpenedByButton = false;
 let batchRunning = false;
+let currentSiteState = null;
 
 function sleep(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -56,6 +60,35 @@ function setElementText(element, value) {
 
 function setStatusText(value) {
   setElementText(syncStatus, value);
+}
+
+function applySiteCapabilities(state = null) {
+  currentSiteState = state;
+
+  const supportsGreet = state?.supportsGreet !== false;
+  const supportsApply = state?.supportsApply !== false;
+  const supportsResumeUpload = state?.supportsResumeUpload !== false;
+
+  if (greetActionCard) {
+    greetActionCard.style.display = supportsGreet ? "" : "none";
+  }
+
+  if (applyActionCard) {
+    applyActionCard.style.display = supportsApply ? "" : "none";
+  }
+
+  if (saveResumeBtn) {
+    saveResumeBtn.style.display = supportsResumeUpload ? "" : "none";
+  }
+
+  if (resumeSummary) {
+    resumeSummary.style.display = supportsResumeUpload ? "" : "none";
+  }
+
+  const visibleActionCount = [supportsGreet, supportsApply].filter(Boolean).length;
+  if (actionsGrid) {
+    actionsGrid.classList.toggle("compact-grid--single", visibleActionCount <= 1);
+  }
 }
 
 function storageGet(keys) {
@@ -282,7 +315,7 @@ function renderJobs(payload = null) {
 
   if (!currentJobs.length) {
     setElementText(summary, formatSummary(payload));
-    renderEmptyJobs("还没有同步到职位，请先在 BOSS 搜索结果页点击“同步职位”。");
+    renderEmptyJobs("还没有同步到职位，请先在招聘网站搜索结果页点击“同步职位”。");
     updateSelectionState();
     return;
   }
@@ -346,7 +379,7 @@ function renderResultCard(payload = null, statusText = "") {
 
   if (!payload) {
     setElementText(summary, formatSummary(null));
-    renderEmptyJobs("还没有同步到职位，请先在 BOSS 搜索结果页点击“同步职位”。");
+    renderEmptyJobs("还没有同步到职位，请先在招聘网站搜索结果页点击“同步职位”。");
     updateSelectionState();
     return;
   }
@@ -449,10 +482,18 @@ async function loadSiteState() {
     const state = await askContentScript("GET_SITE_STATE");
     if (!state?.supported) {
       setElementText(siteStatus, "当前页面不是已适配的招聘站点");
+      applySiteCapabilities(null);
       return;
     }
 
+    applySiteCapabilities(state);
     setElementText(siteStatus, `已识别：${state.site}`);
+
+    if (state.site === "BOSS直聘" && state.supportsApply === false) {
+      setStatusText("BOSS 直聘当前仅支持打招呼功能");
+    } else if (state.site === "智联招聘" && state.supportsGreet === false) {
+      setStatusText("智联招聘当前仅支持投递功能");
+    }
   } catch (error) {
     setElementText(siteStatus, `页面识别失败：${error.message}`);
   }
@@ -468,7 +509,7 @@ async function syncJobs() {
     batchRunning = true;
     selectedJobKeys = new Set();
     updateSelectionState();
-    renderResultCard(null, "正在同步当前 BOSS 搜索结果...");
+    renderResultCard(null, "正在同步当前搜索结果...");
 
     const payload = await askContentScript("SYNC_JOBS");
     lastResult = payload ? { payload, updatedAt: new Date().toISOString() } : null;
@@ -566,6 +607,16 @@ async function runJobAction(action) {
           text: formatActionTimeLabel(successPrefix)
         });
       } else {
+        // Log diagnostic information if available
+        if (response?.diagnostics) {
+          console.group(`[投递失败诊断] ${job.title}`);
+          console.log('失败原因:', response.reason);
+          console.log('失败步骤:', response.diagnostics.failedAt);
+          console.log('页面URL:', response.diagnostics.pageUrl);
+          console.log('详细日志:', response.diagnostics.steps);
+          console.groupEnd();
+        }
+        
         await setJobStatus(job, {
           type: "error",
           action,

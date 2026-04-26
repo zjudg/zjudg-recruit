@@ -1,9 +1,8 @@
 (function () {
   const HIGHLIGHT_STYLE_ID = "recruit-utils-highlight-style";
-  const DEFAULT_PAGE_LIMIT = 5;
+  const DEFAULT_PAGE_LIMIT = 2;
   const MAX_PENDING_RETRIES = 12;
   const RETRY_DELAY_MS = 1200;
-  const SEARCH_PATH_PATTERNS = ["/web/geek/job", "/web/geek/jobs"];
   const STORAGE_KEYS = {
     pendingAction: "recruitUtils.pendingAction",
     lastResult: "recruitUtils.lastResult",
@@ -15,10 +14,44 @@
   let pendingRunScheduled = false;
   let pendingRetryCount = 0;
 
+  // Diagnostic Logger for tracking apply flow
+  const DiagnosticLogger = {
+    logs: [],
+    
+    log(step, status, details = {}) {
+      const entry = {
+        timestamp: Date.now(),
+        step,
+        status, // 'start', 'success', 'error'
+        details
+      };
+      this.logs.push(entry);
+      console.log(`[Apply Diagnostic] ${step}:`, status, details);
+      return entry;
+    },
+    
+    getLogs() {
+      return [...this.logs];
+    },
+    
+    clear() {
+      this.logs = [];
+    },
+    
+    getLastError() {
+      const errorLogs = this.logs.filter(log => log.status === 'error');
+      return errorLogs.length > 0 ? errorLogs[errorLogs.length - 1] : null;
+    }
+  };
+
   const adapters = [
     {
       site: "BOSS直聘",
       hosts: ["zhipin.com", "bosszhipin.com"],
+      supportsGreet: true,
+      supportsApply: false,
+      supportsResumeUpload: false,
+      searchPathPatterns: ["/web/geek/job", "/web/geek/jobs"],
       pageTypes: [
         {
           type: "search",
@@ -40,7 +73,82 @@
             ".job-list li"
           ]
         }
-      ]
+      ],
+      extractors: {
+        title: [
+          ".job-name a",
+          ".job-card-left .job-name",
+          ".job-name",
+          ".job-title",
+          "h3",
+          "h4"
+        ],
+        company: [
+          ".company-name",
+          ".company-text",
+          ".boss-name",
+          ".company-tag-list + div",
+          ".company-info a"
+        ],
+        salary: [
+          ".salary",
+          ".job-salary",
+          "[class*='salary']",
+          ".red",
+          ".job-card-right",
+          ".job-info .red"
+        ],
+        jobUrl: [
+          'a[href*="/job_detail/"]',
+          ".job-name a",
+          ".job-card-left a"
+        ]
+      }
+    },
+    {
+      site: "智联招聘",
+      hosts: ["zhaopin.com"],
+      supportsGreet: false,
+      supportsApply: true,
+      supportsResumeUpload: true,
+      searchPathPatterns: ["/sou/", "/search/", "/jobs/"],
+      pageTypes: [
+        {
+          type: "search",
+          selectors: [
+            ".joblist-box__item",
+            ".positionlist__list .joblist-box__item",
+            ".positionlist-box__item",
+            ".contentpile__content__wrapper",
+            ".joblist__item"
+          ]
+        }
+      ],
+      extractors: {
+        title: [
+          "a.jobinfo__name",
+          ".jobinfo__top a[href*='jobdetail']",
+          ".jobinfo__name",
+          "a[href*='/jobdetail/']"
+        ],
+        company: [
+          ".companyinfo__name a",
+          ".companyinfo__top a",
+          ".companyinfo__name",
+          ".company-name a"
+        ],
+        salary: [
+          ".jobinfo__salary",
+          ".job__salary",
+          ".positionlist-box__item-salary",
+          ".salary"
+        ],
+        jobUrl: [
+          "a.jobinfo__name",
+          ".jobinfo__top a[href*='jobdetail']",
+          "a[href*='/jobdetail/']"
+        ]
+      }
     }
   ];
 
@@ -79,18 +187,25 @@
     return adapters.find((adapter) => adapter.hosts.some((value) => host.includes(value)));
   }
 
-  function isBossSearchPage() {
-    return SEARCH_PATH_PATTERNS.some((path) => window.location.pathname.startsWith(path));
+  function isSearchPage(adapter) {
+    if (!adapter?.searchPathPatterns?.length) {
+      return false;
+    }
+
+    return adapter.searchPathPatterns.some((path) => window.location.pathname.startsWith(path));
   }
 
   function getCardContainerFromLink(link) {
     return link.closest(
-      ".job-card-wrapper, .job-card-wrap, .job-list-box li, .search-job-result li, li, article, .card-area, .job-card-box"
+      ".job-card-wrapper, .job-card-wrap, .job-list-box li, .search-job-result li, .joblist-box__item, .positionlist-box__item, li, article, .card-area, .job-card-box"
     );
   }
 
-  function collectFallbackSearchCards() {
-    const links = Array.from(document.querySelectorAll('a[href*="/job_detail/"]'));
+  function collectFallbackSearchCards(adapter) {
+    const linkSelectors = adapter?.site === "智联招聘"
+      ? ['a[href*="/jobdetail/"]', 'a.jobinfo__name', '.jobinfo__top a[href*="jobdetail"]']
+      : ['a[href*="/job_detail/"]'];
+    const links = Array.from(document.querySelectorAll(linkSelectors.join(", ")));
     const cards = [];
     const seen = new Set();
 
@@ -121,19 +236,19 @@
       }
     }
 
-    if (isBossSearchPage()) {
-      const fallbackCards = collectFallbackSearchCards();
+    if (isSearchPage(adapter)) {
+      const fallbackCards = collectFallbackSearchCards(adapter);
       if (fallbackCards.length) {
         return {
           type: "search",
-          selector: "fallback:a[href*='/job_detail/']",
+          selector: "fallback:job-link",
           cards: fallbackCards
         };
       }
     }
 
     return {
-      type: isBossSearchPage() ? "search" : "unknown",
+      type: isSearchPage(adapter) ? "search" : "unknown",
       selector: "",
       cards: []
     };
@@ -163,8 +278,8 @@
       .trim();
   }
 
-  function getCardLabel(card) {
-    const candidates = [
+  function getCardLabel(card, adapter = null) {
+    const candidates = adapter?.extractors?.title || [
       ".job-name a",
       ".job-card-left .job-name",
       ".job-name",
@@ -187,31 +302,69 @@
     return sanitizeJobTitle(card.textContent).slice(0, 100);
   }
 
-  function getCompanyName(card) {
-    const element = card.querySelector(
-      ".company-name, .company-text, .boss-name, .company-tag-list + div, .company-info a, [class*='company']"
-    );
-    return normalizeText(element?.textContent || "");
-  }
+  function getCompanyName(card, adapter = null) {
+    const candidates = adapter?.extractors?.company || [
+      ".company-name",
+      ".company-text",
+      ".boss-name",
+      ".company-tag-list + div",
+      ".company-info a",
+      "[class*='company']"
+    ];
 
-  function getJobUrl(card) {
-    const anchor = card.querySelector('a[href*="/job_detail/"], .job-name a, .job-card-left a');
-    const href = anchor?.getAttribute("href") || "";
-    if (!href) {
-      return "";
+    for (const selector of candidates) {
+      const element = card.querySelector(selector);
+      const text = normalizeText(element?.textContent || "");
+      if (text) {
+        return text;
+      }
     }
 
-    try {
-      return new URL(href, window.location.href).toString();
-    } catch (_error) {
-      return "";
-    }
+    return "";
   }
 
-  function getSalaryElement(card) {
-    return card.querySelector(
-      ".salary, .job-salary, [class*='salary'], .red, .job-card-right, .job-info .red"
-    );
+  function getJobUrl(card, adapter = null) {
+    const candidates = adapter?.extractors?.jobUrl || [
+      'a[href*="/job_detail/"]',
+      ".job-name a",
+      ".job-card-left a"
+    ];
+
+    for (const selector of candidates) {
+      const anchor = card.querySelector(selector);
+      const href = anchor?.getAttribute("href") || "";
+      if (!href) {
+        continue;
+      }
+
+      try {
+        return new URL(href, window.location.href).toString();
+      } catch (_error) {
+        continue;
+      }
+    }
+
+    return "";
+  }
+
+  function getSalaryElement(card, adapter = null) {
+    const candidates = adapter?.extractors?.salary || [
+      ".salary",
+      ".job-salary",
+      "[class*='salary']",
+      ".red",
+      ".job-card-right",
+      ".job-info .red"
+    ];
+
+    for (const selector of candidates) {
+      const element = card.querySelector(selector);
+      if (element) {
+        return element;
+      }
+    }
+
+    return null;
   }
 
   function getFontFamilyCandidates(fontFamily = "") {
@@ -275,8 +428,8 @@
     return [...matchedRules];
   }
 
-  function extractSalaryInfo(card) {
-    const salaryElement = getSalaryElement(card);
+  function extractSalaryInfo(card, adapter = null) {
+    const salaryElement = getSalaryElement(card, adapter);
     const rawText = normalizeText(salaryElement?.innerText || salaryElement?.textContent || "");
     const fallbackText = normalizeText(card.textContent);
     const fallbackMatch = fallbackText.match(/\d+(?:\.\d+)?-\d+(?:\.\d+)?(?:K|k|元|万)/);
@@ -314,22 +467,145 @@
     }) || null;
   }
 
+  // Enhanced button detection utilities
+  function isButtonClickable(button) {
+    if (!button) {
+      return false;
+    }
+
+    // Check if element is visible
+    const style = window.getComputedStyle(button);
+    if (style.display === "none" || style.visibility === "hidden") {
+      return false;
+    }
+
+    // Check if element has dimensions
+    const rect = button.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) {
+      return false;
+    }
+
+    // Check if button is disabled
+    if (button.disabled || button.getAttribute("aria-disabled") === "true") {
+      return false;
+    }
+
+    // Check if button has disabled class
+    const className = typeof button.className === "string" ? button.className : "";
+    if (/disabled|inactive/i.test(className)) {
+      return false;
+    }
+
+    return true;
+  }
+
+  function findButtonByTextPatterns(container, patterns) {
+    const nodes = Array.from(container.querySelectorAll("button, a"));
+
+    return nodes.find((node) => {
+      const text = normalizeText(node.textContent);
+      if (!text) {
+        return false;
+      }
+
+      if (!isButtonClickable(node)) {
+        return false;
+      }
+
+      return patterns.some((pattern) => text.includes(pattern));
+    }) || null;
+  }
+
+  function findButtonByAttributes(container, attributePatterns) {
+    const nodes = Array.from(container.querySelectorAll("button, a"));
+
+    return nodes.find((node) => {
+      if (!isButtonClickable(node)) {
+        return false;
+      }
+
+      // Check data attributes
+      for (const attr of attributePatterns.dataAttrs || []) {
+        if (node.dataset[attr]) {
+          return true;
+        }
+      }
+
+      // Check class names
+      const className = typeof node.className === "string" ? node.className : "";
+      for (const classPattern of attributePatterns.classes || []) {
+        if (className.includes(classPattern)) {
+          return true;
+        }
+      }
+
+      // Check aria-label
+      const ariaLabel = node.getAttribute("aria-label") || "";
+      for (const labelPattern of attributePatterns.ariaLabels || []) {
+        if (ariaLabel.includes(labelPattern)) {
+          return true;
+        }
+      }
+
+      return false;
+    }) || null;
+  }
+
+  function getAllButtonCandidates(container) {
+    const nodes = Array.from(container.querySelectorAll("button, a"));
+    return nodes.map((node) => ({
+      element: node,
+      text: normalizeText(node.textContent).slice(0, 50),
+      tag: node.tagName,
+      classes: node.className,
+      visible: isButtonClickable(node),
+      dataAttrs: Object.keys(node.dataset),
+      ariaLabel: node.getAttribute("aria-label") || ""
+    }));
+  }
+
   function findGreetButton(container = document) {
-    return findActionButton(container, GREET_BUTTON_PATTERNS);
+    const button = findActionButton(container, GREET_BUTTON_PATTERNS);
+    if (button) {
+      return button;
+    }
+
+    return findButtonByText(GREET_BUTTON_PATTERNS, container);
   }
 
   function findApplyButton(container = document) {
-    return findActionButton(container, APPLY_BUTTON_PATTERNS);
+    // Try primary detection with text patterns
+    let button = findButtonByTextPatterns(container, APPLY_BUTTON_PATTERNS);
+
+    if (button) {
+      button.dataset.detectionMethod = 'text-pattern';
+      return button;
+    }
+
+    // Try fallback detection with attributes
+    const applyAttributePatterns = {
+      dataAttrs: ["action", "type", "role"],
+      classes: ["apply", "submit", "delivery", "touDi", "collect-and-apply__btn", "btn-apply"],
+      ariaLabels: ["投递", "申请", "apply"]
+    };
+
+    button = findButtonByAttributes(container, applyAttributePatterns);
+
+    if (button) {
+      button.dataset.detectionMethod = 'attribute-fallback';
+    }
+
+    return button;
   }
 
-  function extractJob(card, index) {
-    const jobUrl = getJobUrl(card);
-    const salaryInfo = extractSalaryInfo(card);
+  function extractJob(card, adapter, index) {
+    const jobUrl = getJobUrl(card, adapter);
+    const salaryInfo = extractSalaryInfo(card, adapter);
 
     return {
       index: index + 1,
-      title: getCardLabel(card),
-      company: getCompanyName(card),
+      title: getCardLabel(card, adapter),
+      company: getCompanyName(card, adapter),
       salaryText: salaryInfo.salaryText,
       salaryFontFamily: salaryInfo.salaryFontFamily,
       salaryFontFaceRules: salaryInfo.salaryFontFaceRules,
@@ -351,12 +627,15 @@
   }
 
   function getPageHint(pageContext, jobs) {
+    const adapter = findAdapter();
+    const siteName = adapter?.site || "当前站点";
+
     if (pageContext.type === "home") {
-      return "请先在 BOSS 搜索页输入条件，再点击同步职位。";
+      return `请先在 ${siteName} 搜索页输入条件，再点击同步职位。`;
     }
 
     if (pageContext.type !== "search") {
-      return "当前页面不是职位搜索结果页，请先进入 BOSS 搜索结果页。";
+      return `当前页面不是 ${siteName} 的职位搜索结果页，请先进入搜索结果页。`;
     }
 
     if (!jobs.length) {
@@ -377,7 +656,7 @@
     }
 
     const pageContext = resolvePageContext(adapter);
-    const jobs = pageContext.cards.map((card, index) => extractJob(card, index));
+    const jobs = pageContext.cards.map((card, index) => extractJob(card, adapter, index));
     applyHighlights(jobs);
 
     const fontFaceCssRules = [...new Set(jobs.flatMap((job) => job.salaryFontFaceRules || []))];
@@ -436,7 +715,7 @@
     const nodes = Array.from(document.querySelectorAll("a, button"));
     return nodes.find((node) => {
       const text = normalizeText(node.textContent);
-      if (!text.includes("下一页")) {
+      if (!text.includes("下一页") && !text.includes("下一页 >")) {
         return false;
       }
 
@@ -467,7 +746,14 @@
   }
 
   function getSearchStartUrl() {
+    const adapter = findAdapter();
     const url = new URL(window.location.href);
+
+    if (adapter?.site === "智联招聘") {
+      url.pathname = url.pathname.replace(/\/p\d+$/i, "/p1");
+      return url.toString();
+    }
+
     url.searchParams.delete("page");
     return url.toString();
   }
@@ -489,7 +775,7 @@
       [STORAGE_KEYS.lastResult]: {
         payload: {
           supported: true,
-          site: "BOSS直聘",
+          site: session.site,
           pageType: "search",
           crawledPages: session.pagesProcessed,
           pageLimit: session.pageLimit,
@@ -511,7 +797,7 @@
       [STORAGE_KEYS.lastResult]: {
         payload: {
           supported: true,
-          site: "BOSS直聘",
+          site: session.site,
           pageType: "search",
           crawledPages: session.pagesProcessed,
           pageLimit: session.pageLimit,
@@ -569,7 +855,7 @@
 
   async function runPendingActionIfNeeded() {
     const adapter = findAdapter();
-    if (!adapter || adapter.site !== "BOSS直聘") {
+    if (!adapter) {
       return false;
     }
 
@@ -624,7 +910,7 @@
     window.setTimeout(attempt, 300);
   }
 
-  async function startBossSearch() {
+  async function startJobSearch() {
     const adapter = findAdapter();
     const pageContext = adapter ? resolvePageContext(adapter) : null;
 
@@ -639,7 +925,7 @@
         matchedJobsCount: 0,
         applyReadyJobs: 0,
         jobs: [],
-        hint: "请先在 BOSS 搜索页输入条件，再点击同步职位。"
+        hint: `请先在 ${adapter?.site || "招聘站点"} 搜索页输入条件，再点击同步职位。`
       };
     }
 
@@ -650,6 +936,7 @@
       [STORAGE_KEYS.crawlSession]: {
         active: true,
         type: "SYNC_JOBS",
+        site: adapter.site,
         startUrl,
         pageLimit: DEFAULT_PAGE_LIMIT,
         pagesProcessed: 0,
@@ -684,7 +971,7 @@
       matchedJobsCount: 0,
       applyReadyJobs: 0,
       jobs: [],
-      hint: "正在同步当前 BOSS 搜索结果..."
+      hint: `正在同步 ${adapter.site} 搜索结果...`
     };
   }
 
@@ -748,6 +1035,131 @@
     return document;
   }
 
+  // Enhanced dialog detection functions
+  async function waitForDialog(timeout = 3000) {
+    const startTime = Date.now();
+    const dialogSelectors = [
+      '[role="dialog"]',
+      '.boss-popup',
+      '.dialog-wrap',
+      '.dialog-container',
+      '.dialog-content',
+      '.modal-container',
+      '.modal-content',
+      '.ui-dialog',
+      '.zp-dialog',
+      '.chat-dialog',
+      '.resume-dialog'
+    ];
+
+    while (Date.now() - startTime < timeout) {
+      for (const selector of dialogSelectors) {
+        const nodes = getVisibleNodes(selector);
+        if (nodes.length > 0) {
+          const dialog = nodes[nodes.length - 1];
+          if (verifyDialogContent(dialog)) {
+            return dialog;
+          }
+        }
+      }
+      await sleep(200);
+    }
+
+    return null;
+  }
+
+  function verifyDialogContent(dialog) {
+    if (!dialog || dialog === document) {
+      return false;
+    }
+
+    // Check for resume-related elements
+    const resumeIndicators = [
+      'input[type="file"]',
+      '[class*="resume"]',
+      '[class*="attach"]',
+      '[class*="upload"]',
+      'button:not([disabled])',
+      'a[href]'
+    ];
+
+    for (const indicator of resumeIndicators) {
+      if (dialog.querySelector(indicator)) {
+        return true;
+      }
+    }
+
+    // Check for dialog-like text content
+    const text = normalizeText(dialog.textContent);
+    const dialogKeywords = ['简历', '附件', '上传', '投递', '确认', '取消'];
+    
+    return dialogKeywords.some(keyword => text.includes(keyword));
+  }
+
+  function getMostRecentDialog() {
+    const dialogSelectors = [
+      '[role="dialog"]',
+      '.boss-popup',
+      '.dialog-wrap',
+      '.dialog-container',
+      '.dialog-content',
+      '.modal-container',
+      '.modal-content',
+      '.ui-dialog',
+      '.zp-dialog',
+      '.chat-dialog',
+      '.resume-dialog'
+    ];
+
+    const allDialogs = [];
+    
+    for (const selector of dialogSelectors) {
+      const nodes = getVisibleNodes(selector);
+      allDialogs.push(...nodes);
+    }
+
+    if (allDialogs.length === 0) {
+      return document;
+    }
+
+    // Return the last (most recent) dialog
+    return allDialogs[allDialogs.length - 1];
+  }
+
+  function getAllVisibleDialogs() {
+    const dialogSelectors = [
+      '[role="dialog"]',
+      '.boss-popup',
+      '.dialog-wrap',
+      '.dialog-container',
+      '.dialog-content',
+      '.modal-container',
+      '.modal-content',
+      '.ui-dialog',
+      '.zp-dialog',
+      '.chat-dialog',
+      '.resume-dialog'
+    ];
+
+    const allDialogs = [];
+    
+    for (const selector of dialogSelectors) {
+      const nodes = getVisibleNodes(selector);
+      nodes.forEach(node => {
+        if (!allDialogs.includes(node)) {
+          allDialogs.push(node);
+        }
+      });
+    }
+
+    return allDialogs.map(dialog => ({
+      element: dialog,
+      classes: dialog.className,
+      hasResumeElements: verifyDialogContent(dialog),
+      textPreview: normalizeText(dialog.textContent).slice(0, 100)
+    }));
+  }
+
   function findVisibleFileInput(root = document) {
     const inputs = Array.from(root.querySelectorAll('input[type="file"]'));
     return inputs.find((input) => {
@@ -803,7 +1215,9 @@
     const file = buildResumeFile(resume);
     setInputFiles(input, [file]);
     await sleep(300);
-    return true;
+    
+    // Verify upload by checking if input has files
+    return input.files && input.files.length > 0;
   }
 
   async function clickUploadTrigger(root = document) {
@@ -837,7 +1251,122 @@
 
     clickActionButton(matched);
     await sleep(250);
+    
+    // Verify selection by checking if the element is now selected/active
+    return verifyResumeSelected(root, resumeName);
+  }
+
+  function verifyResumeSelected(root, resumeName) {
+    // Check for selected/active state indicators
+    const selectedIndicators = [
+      '.selected',
+      '.active',
+      '[aria-selected="true"]',
+      '.checked'
+    ];
+
+    for (const selector of selectedIndicators) {
+      const selected = root.querySelectorAll(selector);
+      for (const elem of selected) {
+        if (normalizeText(elem.textContent).includes(resumeName)) {
+          return true;
+        }
+      }
+    }
+
+    // Check if resume name appears in a "current resume" or "selected resume" area
+    const text = normalizeText(root.textContent);
+    const currentResumePatterns = [
+      `当前简历.*${resumeName}`,
+      `已选择.*${resumeName}`,
+      `使用简历.*${resumeName}`
+    ];
+
+    return currentResumePatterns.some(pattern => new RegExp(pattern).test(text));
+  }
+
+  function isButtonEnabled(button) {
+    if (!button) {
+      return false;
+    }
+
+    if (button.disabled || button.getAttribute("aria-disabled") === "true") {
+      return false;
+    }
+
+    const className = typeof button.className === "string" ? button.className : "";
+    if (/disabled|inactive/i.test(className)) {
+      return false;
+    }
+
     return true;
+  }
+
+  function findConfirmButtonWithFallback(root = document) {
+    const confirmPatterns = [
+      "确认投递",
+      "立即投递",
+      "投递简历",
+      "发送简历",
+      "确认申请",
+      "立即申请"
+    ];
+
+    // Try text pattern first
+    let button = findButtonByText(confirmPatterns, root);
+    if (button && isButtonEnabled(button)) {
+      button.dataset.detectionMethod = 'text-pattern';
+      return button;
+    }
+
+    // Try fallback with attributes
+    const confirmAttributePatterns = {
+      dataAttrs: ["action", "submit"],
+      classes: ["confirm", "submit", "primary", "ok"],
+      ariaLabels: ["确认", "投递", "提交"]
+    };
+
+    button = findButtonByAttributes(root, confirmAttributePatterns);
+    if (button && isButtonEnabled(button)) {
+      button.dataset.detectionMethod = 'attribute-fallback';
+      return button;
+    }
+
+    // Try in document if not found in root
+    if (root !== document) {
+      button = findButtonByText(confirmPatterns, document);
+      if (button && isButtonEnabled(button)) {
+        button.dataset.detectionMethod = 'text-pattern-document';
+        return button;
+      }
+    }
+
+    return null;
+  }
+
+  async function clickConfirmWithRetry(button, maxRetries = 3) {
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      if (!isButtonEnabled(button)) {
+        await sleep(500);
+        continue;
+      }
+
+      clickActionButton(button);
+      await sleep(500);
+
+      // Check if action succeeded (dialog closed or success message)
+      const dialogStillOpen = getActiveDialogRoot() !== document;
+      const hasSuccess = hasApplySuccessSignal(document);
+
+      if (hasSuccess || !dialogStillOpen) {
+        return true;
+      }
+
+      // Exponential backoff
+      await sleep(500 * Math.pow(2, attempt));
+    }
+
+    return false;
   }
 
   async function confirmApply(root = document) {
@@ -851,11 +1380,10 @@
     ];
 
     for (let attempt = 0; attempt < 6; attempt += 1) {
-      const button = findButtonByText(confirmPatterns, root) || findButtonByText(confirmPatterns, document);
+      const button = findConfirmButtonWithFallback(root);
       if (button) {
-        clickActionButton(button);
-        await sleep(500);
-        return true;
+        const success = await clickConfirmWithRetry(button, 2);
+        return success;
       }
 
       await sleep(250);
@@ -865,13 +1393,90 @@
   }
 
   function hasApplySuccessSignal(root = document) {
-    const successTextPatterns = ["已投递", "投递成功", "申请成功", "已申请", "简历已发送"];
+    const successTextPatterns = [
+      "已投递", 
+      "投递成功", 
+      "申请成功", 
+      "已申请", 
+      "简历已发送",
+      "发送成功",
+      "提交成功"
+    ];
     const nodes = getVisibleNodes("body *", root);
 
     return nodes.some((node) => {
       const text = normalizeText(node.textContent);
       return text && successTextPatterns.some((pattern) => text.includes(pattern));
     });
+  }
+
+  function detectValidationErrors(root = document) {
+    const errorIndicators = [
+      '.error',
+      '.error-message',
+      '.validation-error',
+      '[class*="error"]',
+      '[role="alert"]'
+    ];
+
+    const errors = [];
+
+    for (const selector of errorIndicators) {
+      const nodes = getVisibleNodes(selector, root);
+      nodes.forEach(node => {
+        const text = normalizeText(node.textContent);
+        if (text) {
+          errors.push(text);
+        }
+      });
+    }
+
+    // Check for common error keywords
+    const errorKeywords = ['错误', '失败', '无效', '必填', '不能为空'];
+    const allText = normalizeText(root.textContent);
+    
+    errorKeywords.forEach(keyword => {
+      if (allText.includes(keyword)) {
+        const context = allText.substring(
+          Math.max(0, allText.indexOf(keyword) - 20),
+          Math.min(allText.length, allText.indexOf(keyword) + 50)
+        );
+        errors.push(context);
+      }
+    });
+
+    return errors;
+  }
+
+  function checkForErrorMessages(root = document) {
+    const errorPatterns = [
+      "投递失败",
+      "申请失败",
+      "简历格式不正确",
+      "请选择简历",
+      "请上传简历",
+      "网络错误",
+      "系统繁忙"
+    ];
+
+    const nodes = getVisibleNodes("body *", root);
+
+    for (const node of nodes) {
+      const text = normalizeText(node.textContent);
+      for (const pattern of errorPatterns) {
+        if (text.includes(pattern)) {
+          return {
+            hasError: true,
+            errorMessage: text.slice(0, 100)
+          };
+        }
+      }
+    }
+
+    return {
+      hasError: false,
+      errorMessage: null
+    };
   }
 
   function greetCurrentJob() {
@@ -890,43 +1495,203 @@
   }
 
   async function applyCurrentJob(payload = {}) {
+    // Clear previous logs and start fresh
+    DiagnosticLogger.clear();
+    DiagnosticLogger.log('apply_start', 'start', {
+      pageUrl: window.location.href,
+      hasResume: Boolean(payload.resume),
+      resumeName: payload.resumeName || 'none'
+    });
+
+    // Step 1: Find apply button
+    DiagnosticLogger.log('find_apply_button', 'start');
     const rootBeforeApply = getActiveDialogRoot();
     const applyButton = findApplyButton(document) || findApplyButton(rootBeforeApply);
+    
     if (!applyButton) {
+      const allCandidates = getAllButtonCandidates(document);
+      const visibleCandidates = allCandidates.filter(c => c.visible);
+      
+      DiagnosticLogger.log('find_apply_button', 'error', {
+        pageUrl: window.location.href,
+        searchedContainers: ['document', 'dialogRoot'],
+        totalButtons: allCandidates.length,
+        visibleButtons: visibleCandidates.length,
+        buttonCandidates: visibleCandidates.slice(0, 10),
+        suggestions: visibleCandidates
+          .filter(c => /投|递|申请|apply|submit/i.test(c.text + c.classes))
+          .map(c => c.text)
+          .slice(0, 5)
+      });
+      
       return {
         ok: false,
-        reason: "未找到投递按钮"
+        reason: "未找到投递按钮",
+        diagnostics: {
+          steps: DiagnosticLogger.getLogs(),
+          failedAt: 'find_apply_button',
+          pageUrl: window.location.href
+        }
       };
     }
+    
+    DiagnosticLogger.log('find_apply_button', 'success', {
+      buttonText: normalizeText(applyButton.textContent).slice(0, 50),
+      buttonTag: applyButton.tagName,
+      buttonClasses: applyButton.className,
+      detectionMethod: applyButton.dataset.detectionMethod || 'text-pattern'
+    });
 
+    // Step 2: Click apply button
+    DiagnosticLogger.log('click_apply_button', 'start');
     clickActionButton(applyButton);
+    DiagnosticLogger.log('click_apply_button', 'success');
     await sleep(600);
 
-    const dialogRoot = getActiveDialogRoot();
+    // Step 3: Find dialog
+    DiagnosticLogger.log('find_dialog', 'start');
+    
+    // Wait for dialog to appear with timeout
+    const dialogRoot = await waitForDialog(3000);
+    
+    if (!dialogRoot) {
+      const allDialogs = getAllVisibleDialogs();
+      
+      DiagnosticLogger.log('find_dialog', 'error', {
+        message: 'Dialog not found within timeout',
+        timeout: 3000,
+        visibleDialogsCount: allDialogs.length,
+        dialogCandidates: allDialogs,
+        suggestion: allDialogs.length > 0 
+          ? 'Dialogs found but failed content verification' 
+          : 'No dialog elements found on page'
+      });
+      
+      return {
+        ok: false,
+        reason: "投递弹窗未出现",
+        diagnostics: {
+          steps: DiagnosticLogger.getLogs(),
+          failedAt: 'find_dialog',
+          pageUrl: window.location.href
+        }
+      };
+    }
+    
+    const hasResumeElements = verifyDialogContent(dialogRoot);
+    DiagnosticLogger.log('find_dialog', 'success', {
+      dialogClasses: dialogRoot.className,
+      hasResumeElements,
+      dialogText: normalizeText(dialogRoot.textContent).slice(0, 100)
+    });
+
+    // Step 4: Handle resume
     const resume = payload.resume || null;
     let usedResume = false;
 
     if (resume?.name) {
+      DiagnosticLogger.log('select_existing_resume', 'start', { resumeName: resume.name });
       usedResume = await selectExistingResume(dialogRoot, resume.name);
+      
+      if (usedResume) {
+        DiagnosticLogger.log('select_existing_resume', 'success', { resumeName: resume.name });
+      } else {
+        DiagnosticLogger.log('select_existing_resume', 'error', { 
+          resumeName: resume.name,
+          message: 'Resume not found in existing resumes'
+        });
+      }
     }
 
     if (!usedResume && resume?.dataUrl) {
-      await clickUploadTrigger(dialogRoot);
+      DiagnosticLogger.log('upload_resume', 'start');
+      
+      DiagnosticLogger.log('click_upload_trigger', 'start');
+      const triggerClicked = await clickUploadTrigger(dialogRoot);
+      
+      if (triggerClicked) {
+        DiagnosticLogger.log('click_upload_trigger', 'success');
+      } else {
+        DiagnosticLogger.log('click_upload_trigger', 'error', {
+          message: 'Upload trigger button not found'
+        });
+      }
+      
       usedResume = await uploadResumeToInput(dialogRoot, resume);
+      
+      if (usedResume) {
+        DiagnosticLogger.log('upload_resume', 'success', {
+          fileName: resume.fileName
+        });
+      } else {
+        DiagnosticLogger.log('upload_resume', 'error', {
+          message: 'File input not found or upload failed',
+          fileInputs: Array.from(dialogRoot.querySelectorAll('input[type="file"]'))
+            .map(input => ({
+              accept: input.accept,
+              visible: input.offsetParent !== null
+            }))
+        });
+      }
     }
 
+    // Step 5: Confirm apply
+    DiagnosticLogger.log('confirm_apply', 'start', { usedResume });
     const confirmed = await confirmApply(dialogRoot);
+    
     if (!confirmed) {
+      DiagnosticLogger.log('confirm_apply', 'error', {
+        message: 'Confirm button not found or click failed',
+        availableButtons: Array.from(dialogRoot.querySelectorAll('button, a'))
+          .map(btn => ({
+            text: normalizeText(btn.textContent).slice(0, 50),
+            visible: btn.offsetParent !== null,
+            disabled: btn.disabled
+          }))
+          .slice(0, 10)
+      });
+      
       return {
         ok: false,
-        reason: usedResume ? "未找到确认投递按钮" : "未找到可用简历或确认投递按钮"
+        reason: usedResume ? "未找到确认投递按钮" : "未找到可用简历或确认投递按钮",
+        diagnostics: {
+          steps: DiagnosticLogger.getLogs(),
+          failedAt: 'confirm_apply',
+          pageUrl: window.location.href
+        }
       };
     }
+    
+    DiagnosticLogger.log('confirm_apply', 'success');
 
+    // Step 6: Verify success
     await sleep(800);
+    DiagnosticLogger.log('verify_success', 'start');
+    
+    const hasSuccess = hasApplySuccessSignal(document);
+    
+    if (hasSuccess) {
+      DiagnosticLogger.log('verify_success', 'success', {
+        message: 'Success signal detected'
+      });
+    } else {
+      DiagnosticLogger.log('verify_success', 'error', {
+        message: 'No clear success signal found',
+        pageText: document.body.textContent.slice(0, 200)
+      });
+    }
+
+    DiagnosticLogger.log('apply_complete', 'success', {
+      hasSuccessSignal: hasSuccess
+    });
+
     return {
       ok: true,
-      reason: hasApplySuccessSignal(document) ? "投递成功" : "已完成投递操作"
+      reason: hasSuccess ? "投递成功" : "已完成投递操作",
+      diagnostics: {
+        steps: DiagnosticLogger.getLogs(),
+        pageUrl: window.location.href
+      }
     };
   }
 
@@ -938,6 +1703,9 @@
       sendResponse({
         supported: Boolean(adapter),
         site: adapter?.site || "",
+        supportsGreet: adapter?.supportsGreet !== false,
+        supportsApply: adapter?.supportsApply !== false,
+        supportsResumeUpload: adapter?.supportsResumeUpload !== false,
         title: document.title,
         url: window.location.href,
         pageType: pageContext?.type || "unknown",
@@ -948,7 +1716,7 @@
     }
 
     if (message.type === "SYNC_JOBS") {
-      startBossSearch().then(sendResponse);
+      startJobSearch().then(sendResponse);
       return true;
     }
 
