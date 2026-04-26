@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Zjudg Recruit",
+  "version": "0.1.0",
+  "description": "半自动一键投递助手原型",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://*.zhipin.com/*",
+    "https://*.bosszhipin.com/*",
+    "https://*.zhaopin.com/*",
+    "https://*.51job.com/*",
+    "https://*.liepin.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Zjudg Recruit"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.zhipin.com/*",
+        "https://*.bosszhipin.com/*",
+        "https://*.zhaopin.com/*",
+        "https://*.51job.com/*",
+        "https://*.liepin.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

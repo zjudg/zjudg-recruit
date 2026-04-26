@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Zjudg Recruit</title>
+    <link rel="stylesheet" href="./popup.css">
+  </head>
+  <body>
+    <main class="panel">
+      <section class="command-card">
+        <div class="command-card__header">
+          <p class="eyebrow">Zjudg Recruit</p>
+          <h1>BOSS 一键助手</h1>
+        </div>
+
+        <div class="command-card__status">
+          <p id="resume-summary" class="status-highlight">默认简历：未上传</p>
+        </div>
+
+        <div class="compact-grid">
+          <button id="sync-btn" class="command-button primary" type="button">
+            <span class="command-button__icon">&#8635;</span>
+            <span>同步职位</span>
+          </button>
+
+          <button id="save-resume-btn" class="command-button secondary" type="button">
+            <span class="command-button__icon">&#8679;</span>
+            <span>上传简历</span>
+          </button>
+        </div>
+
+        <input id="resume-file" class="visually-hidden" type="file" accept=".pdf,.doc,.docx,.txt">
+      </section>
+
+      <section class="result-dock">
+        <div class="result-dock__top">
+          <div class="result-dock__summary">
+            <p id="summary" class="summary">岗位总数：0 | 同步岗位：0 | 可投递：0</p>
+            <p id="sync-status" class="sync-status">等待同步...</p>
+          </div>
+          <label class="checkbox-row">
+            <input id="select-all" type="checkbox">
+            <span>全选</span>
+          </label>
+        </div>
+
+        <div class="compact-grid compact-grid--actions">
+          <div class="action-card">
+            <button id="greet-selected-btn" class="command-button action-button action-button--greet" type="button" disabled>
+              <span class="command-button__icon">&#9786;</span>
+              <span>立即打招呼</span>
+            </button>
+          </div>
+
+          <div class="action-card">
+            <button id="apply-selected-btn" class="command-button action-button action-button--apply" type="button" disabled>
+              <span class="command-button__icon">&#10148;</span>
+              <span>立即投递</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="job-list" class="job-list"></div>
+      </section>
+    </main>
+    <script src="./popup.js"></script>
+  </body>
+</html>
